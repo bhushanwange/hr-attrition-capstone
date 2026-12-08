@@ -1,10 +1,4 @@
-﻿"""End-to-end HR Attrition Prediction, Evaluation, and Power BI Export Pipeline.
-
-Provides modular functions for configuration, synthetic data generation,
-Seaborn exploratory visualizations, preprocessing with ColumnTransformer,
-hyperparameter-tuned Gradient Boosting training via GridSearchCV, ROC-AUC
-evaluation, model serialization, and CSV exports for Power BI.
-"""
+﻿"""End-to-end HR Attrition Prediction, Evaluation, and Power BI Export Pipeline."""
 
 from dataclasses import dataclass
 import argparse
@@ -43,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class PipelineConfig:
-    """Configuration parameters for HR attrition data generation and modeling."""
+    """Configuration values for HR attrition data generation and modeling."""
 
     random_seed: int = 42
     sample_size: int = 600
@@ -59,7 +53,7 @@ class PipelineConfig:
 
 
 def parse_args(config: PipelineConfig) -> argparse.Namespace:
-    """Parse CLI arguments or environment variables for paths and runtime config."""
+    """Parse CLI arguments or environment variables for input, output, and seed."""
     parser = argparse.ArgumentParser(
         description="Run HR attrition cleaning, EDA, Gradient Boosting modeling, and Power BI export."
     )
@@ -73,7 +67,7 @@ def parse_args(config: PipelineConfig) -> argparse.Namespace:
         "--output-dir",
         type=str,
         default=os.getenv("HR_OUTPUT_DIR", "output"),
-        help="Directory for plots, saved model artifact, and Power BI CSV reports.",
+        help="Directory for plots, saved model, and Power BI CSV reports.",
     )
     parser.add_argument(
         "--seed",
@@ -85,15 +79,15 @@ def parse_args(config: PipelineConfig) -> argparse.Namespace:
         "--threshold",
         type=float,
         default=float(os.getenv("HR_RISK_THRESHOLD", str(config.risk_threshold))),
-        help="Probability threshold for classifying high attrition risk.",
+        help="Probability threshold for high-risk classification.",
     )
     return parser.parse_args()
 
 
 def create_sample_hr_data(csv_path: Path, config: PipelineConfig) -> None:
-    """Create a synthetic HR attrition CSV dataset if the input file is absent."""
+    """Create a synthetic HR attrition CSV dataset if the input file does not exist."""
     if csv_path.exists():
-        logger.info("Using existing HR dataset at %s", csv_path)
+        logger.info("Using existing dataset at %s", csv_path)
         return
 
     logger.info("Generating synthetic HR dataset at %s", csv_path)
@@ -182,7 +176,7 @@ def preprocess_data(
     df: pd.DataFrame,
     config: PipelineConfig,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, ColumnTransformer, list[str], list[str]]:
-    """Prepare features/target, build ColumnTransformer, and return stratified train/test splits."""
+    """Build ColumnTransformer for numeric imputation and categorical encoding, then split data."""
     target_col = "Attrition"
     id_col = "EmployeeID"
 
@@ -225,7 +219,7 @@ def train_model(
     preprocessor: ColumnTransformer,
     config: PipelineConfig,
 ) -> tuple[Pipeline, dict[str, object]]:
-    """Train and tune a GradientBoostingClassifier pipeline using GridSearchCV."""
+    """Train and tune a GradientBoostingClassifier pipeline via GridSearchCV."""
     gb_pipeline = Pipeline(steps=[
         ("preprocessor", preprocessor),
         ("classifier", GradientBoostingClassifier(random_state=config.random_seed)),
@@ -237,7 +231,7 @@ def train_model(
         "classifier__max_depth": [3, 4],
     }
 
-    logger.info("Running GridSearchCV for GradientBoostingClassifier (scoring=roc_auc)...")
+    logger.info("Tuning GradientBoostingClassifier via GridSearchCV (scoring=roc_auc)...")
     grid_search = GridSearchCV(
         estimator=gb_pipeline,
         param_grid=param_grid,
@@ -257,7 +251,7 @@ def evaluate_model(
     output_dir: Path,
     config: PipelineConfig,
 ) -> dict[str, float]:
-    """Evaluate trained model on test data, save ROC curve, and return metrics."""
+    """Evaluate trained model with ROC-AUC and save ROC curve chart."""
     test_probs = model.predict_proba(X_test)[:, 1]
     test_preds = (test_probs >= config.risk_threshold).astype(int)
 
@@ -310,9 +304,8 @@ def export_results(
     output_dir: Path,
     config: PipelineConfig,
 ) -> None:
-    """Save serialized model artifact and export Power BI CSV datasets."""
-    model_path = output_dir / "hr_attrition_gb_model.joblib"
-    joblib.dump(model, model_path)
+    """Save trained model artifact and export Power BI CSV datasets."""
+    joblib.dump(model, output_dir / "hr_attrition_gb_model.joblib")
 
     id_col = "EmployeeID"
     feature_input = df.drop(columns=[c for c in ["Attrition", id_col] if c in df.columns])
@@ -368,7 +361,7 @@ def export_results(
 
 
 def run_pipeline(input_path: Path, output_dir: Path, config: PipelineConfig) -> None:
-    """Orchestrate data loading, EDA, preprocessing, tuning, evaluation, and export."""
+    """Run full data loading, EDA, preprocessing, tuning, evaluation, and export workflow."""
     output_dir.mkdir(parents=True, exist_ok=True)
     create_sample_hr_data(input_path, config)
 
@@ -403,7 +396,7 @@ def run_pipeline(input_path: Path, output_dir: Path, config: PipelineConfig) -> 
 
 
 def main() -> None:
-    """CLI entry point with error handling."""
+    """Main entry point for CLI execution."""
     base_config = PipelineConfig()
     args = parse_args(base_config)
     config = PipelineConfig(
