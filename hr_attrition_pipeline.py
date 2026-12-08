@@ -1,4 +1,16 @@
+"""End-to-end HR Attrition Prediction and Power BI Export Pipeline.
+
+Performs data loading/generation, exploratory visualizations, missing-value
+imputation, categorical encoding, hyperparameter-tuned Gradient Boosting
+classification evaluated via ROC-AUC, and CSV exports for Power BI.
+"""
+
+import argparse
+import logging
 import os
+import sys
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -18,12 +30,41 @@ from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
 
-def create_sample_hr_data(csv_path: str) -> None:
-    """Create a realistic HR attrition CSV if none is provided."""
-    if os.path.exists(csv_path):
+
+def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments or environment variables for input and output paths."""
+    parser = argparse.ArgumentParser(
+        description="Run HR attrition cleaning, EDA, Gradient Boosting modeling, and Power BI export."
+    )
+    parser.add_argument(
+        "--input",
+        type=str,
+        default=os.getenv("HR_INPUT_CSV", "hr_attrition_sample.csv"),
+        help="Path to input HR attrition CSV file (default: hr_attrition_sample.csv).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default=os.getenv("HR_OUTPUT_DIR", "output"),
+        help="Directory to write plots and Power BI CSV reports (default: output).",
+    )
+    return parser.parse_args()
+
+
+def create_sample_hr_data(csv_path: Path) -> None:
+    """Create a realistic HR attrition CSV dataset if the input file does not exist."""
+    if csv_path.exists():
+        logger.info("Using existing dataset at %s", csv_path)
         return
 
+    logger.info("Generating synthetic HR attrition dataset at %s", csv_path)
     rng = np.random.default_rng(42)
     n = 600
 
@@ -67,26 +108,15 @@ def create_sample_hr_data(csv_path: str) -> None:
         "Attrition": attrition,
     })
 
-    # Inject realistic missing values for Step 2 cleaning
+    # Inject missing values to demonstrate numeric imputation
     df.loc[rng.choice(n, size=12, replace=False), "MonthlyIncome"] = np.nan
     df.loc[rng.choice(n, size=8, replace=False), "JobSatisfaction"] = np.nan
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(csv_path, index=False)
 
 
-def main() -> None:
-    os.makedirs("output", exist_ok=True)
-    csv_path = "hr_attrition_sample.csv"
-    create_sample_hr_data(csv_path)
-
-    # Step 1: Acquire and explore dataset
-    df = pd.read_csv(csv_path)
-    print("=== Dataset Shape ===", df.shape)
-    print("\n=== Missing Values Before Cleaning ===")
-    print(df.isna().sum()[df.isna().sum() > 0])
-    print("\n=== Attrition Distribution ===")
-    print(df["Attrition"].value_counts(normalize=True).round(3))
-
-    # Step 3 (EDA before encoding): Seaborn visualizations
+def generate_eda_charts(df: pd.DataFrame, output_dir: Path) -> None:
+    """Save Seaborn exploratory data analysis plots."""
     sns.set_style("whitegrid")
 
     plt.figure(figsize=(8, 4.5))
@@ -95,7 +125,7 @@ def main() -> None:
     plt.xlabel("Department")
     plt.ylabel("Employee Count")
     plt.tight_layout()
-    plt.savefig("output/attrition_by_dept.png", dpi=150)
+    plt.savefig(output_dir / "attrition_by_dept.png", dpi=150)
     plt.close()
 
     plt.figure(figsize=(8, 4.5))
@@ -104,10 +134,28 @@ def main() -> None:
     plt.xlabel("Attrition")
     plt.ylabel("Monthly Income")
     plt.tight_layout()
-    plt.savefig("output/income_vs_attrition.png", dpi=150)
+    plt.savefig(output_dir / "income_vs_attrition.png", dpi=150)
     plt.close()
+    logger.info("Saved EDA visualizations to %s", output_dir)
 
-    # Step 2: Cleaning & Categorical Encoding
+
+def run_pipeline(input_path: Path, output_dir: Path) -> None:
+    """Execute data cleaning, modeling, evaluation, and Power BI report export."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    create_sample_hr_data(input_path)
+
+    df = pd.read_csv(input_path)
+    if df.empty:
+        raise ValueError(f"Input dataset at {input_path} is empty.")
+    if "Attrition" not in df.columns:
+        raise KeyError("Target column 'Attrition' is missing from the dataset.")
+
+    logger.info("Loaded dataset with shape %s", df.shape)
+    missing_summary = df.isna().sum()
+    logger.info("Missing values before cleaning:\n%s", missing_summary[missing_summary > 0])
+
+    generate_eda_charts(df, output_dir)
+
     target_col = "Attrition"
     id_col = "EmployeeID"
     y = (df[target_col].astype(str).str.strip() == "Yes").astype(int)
@@ -136,7 +184,6 @@ def main() -> None:
         X, y, test_size=0.25, random_state=42, stratify=y
     )
 
-    # Step 4: Build and tune Gradient Boosting classifier, evaluate with ROC-AUC
     gb_pipeline = Pipeline(steps=[
         ("preprocessor", preprocessor),
         ("classifier", GradientBoostingClassifier(random_state=42)),
@@ -148,6 +195,7 @@ def main() -> None:
         "classifier__max_depth": [3, 4],
     }
 
+    logger.info("Tuning GradientBoostingClassifier via GridSearchCV (scoring=roc_auc)...")
     grid_search = GridSearchCV(
         estimator=gb_pipeline,
         param_grid=param_grid,
@@ -166,16 +214,20 @@ def main() -> None:
     prec = precision_score(y_test, test_preds, zero_division=0)
     rec = recall_score(y_test, test_preds, zero_division=0)
 
-    print("\n=== Best Hyperparameters ===")
-    print(grid_search.best_params_)
-    print(f"\nTest ROC-AUC:  {roc_auc:.4f}")
-    print(f"Test Accuracy: {acc:.4f}")
-    print(f"Test Precision:{prec:.4f}")
-    print(f"Test Recall:   {rec:.4f}")
-    print("\n=== Classification Report ===")
-    print(classification_report(y_test, test_preds, target_names=["No Attrition", "Attrition"]))
+    logger.info("Best Hyperparameters: %s", grid_search.best_params_)
+    logger.info(
+        "Test Metrics -> ROC-AUC: %.4f | Accuracy: %.4f | Precision: %.4f | Recall: %.4f",
+        roc_auc,
+        acc,
+        prec,
+        rec,
+    )
+    logger.info(
+        "Classification Report:\n%s",
+        classification_report(y_test, test_preds, target_names=["No Attrition", "Attrition"]),
+    )
 
-    # Plot ROC Curve
+    # Save ROC Curve plot
     fpr, tpr, _ = roc_curve(y_test, test_probs)
     plt.figure(figsize=(7, 5))
     plt.plot(fpr, tpr, linewidth=2.2, label=f"Gradient Boosting (ROC-AUC = {roc_auc:.3f})")
@@ -185,52 +237,25 @@ def main() -> None:
     plt.ylabel("True Positive Rate")
     plt.legend(loc="lower right")
     plt.tight_layout()
-    plt.savefig("output/roc_curve.png", dpi=150)
+    plt.savefig(output_dir / "roc_curve.png", dpi=150)
     plt.close()
 
-    # Step 5: Export predictions, feature importance, and metrics for Power BI
+    # Export cleaned dataset and predictions for Power BI
     cleaned_full = df.copy()
-    cleaned_full[numeric_cols] = SimpleImputer(strategy="median").fit_transform(cleaned_full[numeric_cols])
+    if numeric_cols:
+        cleaned_full[numeric_cols] = SimpleImputer(strategy="median").fit_transform(
+            cleaned_full[numeric_cols]
+        )
     for col in categorical_cols:
-        cleaned_full[col] = SimpleImputer(strategy="most_frequent").fit_transform(cleaned_full[[col]]).ravel()
+        cleaned_full[col] = (
+            SimpleImputer(strategy="most_frequent")
+            .fit_transform(cleaned_full[[col]])
+            .ravel()
+        )
 
     all_probs = best_model.predict_proba(X)[:, 1]
     cleaned_full["Attrition_Risk_Score"] = np.round(all_probs, 4)
     cleaned_full["Predicted_Attrition"] = np.where(all_probs >= 0.5, "Yes", "No")
-    cleaned_full.to_csv("output/hr_cleaned_for_powerbi.csv", index=False)
+    cleaned_full.to_csv(output_dir / "hr_cleaned_for_powerbi.csv", index=False)
 
-    preds_df = X_test.copy()
-    if id_col in df.columns:
-        preds_df.insert(0, id_col, df.loc[X_test.index, id_col].values)
-    preds_df["Actual_Attrition"] = np.where(y_test.values == 1, "Yes", "No")
-    preds_df["Predicted_Attrition"] = np.where(test_preds == 1, "Yes", "No")
-    preds_df["Attrition_Probability"] = np.round(test_probs, 4)
-    preds_df.to_csv("output/attrition_predictions.csv", index=False)
-
-    encoded_feature_names = best_model.named_steps["preprocessor"].get_feature_names_out()
-    importances = best_model.named_steps["classifier"].feature_importances_
-    fi_df = pd.DataFrame({
-        "Feature": encoded_feature_names,
-        "Importance": np.round(importances, 4),
-    }).sort_values("Importance", ascending=False)
-    fi_df.to_csv("output/feature_importance.csv", index=False)
-
-    metrics_df = pd.DataFrame([{
-        "Model": "GradientBoostingClassifier",
-        "ROC_AUC": round(roc_auc, 4),
-        "Accuracy": round(acc, 4),
-        "Precision": round(prec, 4),
-        "Recall": round(rec, 4),
-        "Best_Params": str(grid_search.best_params_),
-    }])
-    metrics_df.to_csv("output/model_metrics.csv", index=False)
-
-    print("\nExported Power BI files to output/:")
-    print("- output/hr_cleaned_for_powerbi.csv")
-    print("- output/attrition_predictions.csv")
-    print("- output/feature_importance.csv")
-    print("- output/model_metrics.csv")
-
-
-if __name__ == "__main__":
-    main()
+    preds_df = X_test
